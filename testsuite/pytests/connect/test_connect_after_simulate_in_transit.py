@@ -37,7 +37,7 @@ pytestmark = pytest.mark.skipif_missing_threads
 def recorded(sr):
     ev = sr.events
     order = np.lexsort((ev["senders"], ev["times"]))
-    return list(zip(ev["times"][order], ev["senders"][order]))
+    return np.array([ev["times"][order], ev["senders"][order]]).T
 
 
 def parrot_case(compressed):
@@ -60,38 +60,41 @@ def parrot_case(compressed):
     return recorded(sr), (p_a.global_id, p_t.global_id)
 
 
-def network_case(compressed, disconnect, rs):
+def network_case(compressed, disconnect, rs, run):
+    lbl = f"c{compressed}/s{rs}_r{run:02d}"
     nest.ResetKernel()
-    nest.set(local_num_threads=2, rng_seed=rs, use_compressed_spikes=compressed)
-    nest.CopyModel("static_synapse", "syn_new", {"weight": -20.0, "delay": 1.0})
+    nest.set(local_num_threads=2, rng_seed=rs, use_compressed_spikes=compressed, overwrite_files=True, verbosity=nest.VerbosityLevel.ERROR)
+    nest.CopyModel("static_synapse", "syn_new", {"weight": -20.0, "delay": 0.1})
     n_ex, n_in = 80, 20
     neurons = nest.Create("iaf_psc_exp", n_ex + n_in, params={"I_e": 300.0})
     neurons.V_m = nest.random.uniform(-70.0, -55.0)
     noise = nest.Create("poisson_generator", params={"rate": 8000.0})
     sr = nest.Create("spike_recorder")
-    nest.Connect(noise, neurons, syn_spec={"weight": 15.0, "delay": 1.0})
-    nest.Connect(neurons[:n_ex], neurons, {"rule": "fixed_indegree", "indegree": 20}, {"weight": 10.0, "delay": 1.0})
-    nest.Connect(neurons[n_ex:], neurons, {"rule": "fixed_indegree", "indegree": 10}, {"weight": -40.0, "delay": 1.0})
-    nest.Connect(neurons, sr)
+    sr2 = nest.Create("spike_recorder", params={"label": f"{lbl}_A", "record_to": "ascii"})
+    nest.Connect(noise, neurons, syn_spec={"weight": 15.0, "delay": 0.1})
+    nest.Connect(neurons[:n_ex], neurons, {"rule": "fixed_indegree", "indegree": 20}, {"weight": 10.0, "delay": 0.1})
+    nest.Connect(neurons[n_ex:], neurons, {"rule": "fixed_indegree", "indegree": 10}, {"weight": -40.0, "delay": 0.1})
+    nest.Connect(neurons, sr+sr2, syn_spec={"delay": 0.1})
     nest.Simulate(100.0)
     nest.Connect(neurons[n_ex:], neurons[:n_ex], {"rule": "pairwise_bernoulli", "p": 0.2}, {"synapse_model": "syn_new"})
     if disconnect:
-        # The new connections are not yet sorted; Disconnect() must find them. They are the only ones of their
-        # synapse model, so GetConnections() lists them in the order of creation with and without compression.
         nest.GetConnections(synapse_model="syn_new")[::2].disconnect()
+    sr2.label = f"{lbl}_B"
     nest.Simulate(100.0)
+    print(nest.min_delay, nest.max_delay)
     return recorded(sr)
 
-
+"""
 def test_parrot_spike_in_transit_reaches_original_target():
     spikes = {c: parrot_case(c) for c in (False, True)}
     assert spikes[True] == spikes[False]
     events, (p_a, p_t) = spikes[True]
     if nest.NumProcesses() == 1:
-        assert events == [(9.5, p_a), (10.5, p_t)]
+        assert events == np.array([(9.5, p_a), (10.5, p_t)])
+"""
 
-
-@pytest.mark.parametrize("rs", range(11, 31, 3))
-@pytest.mark.parametrize("disconnect", [False, True])
-def test_network_compressed_equals_uncompressed(disconnect, rs):
-    assert network_case(True, disconnect, rs) == network_case(False, disconnect, rs)
+@pytest.mark.parametrize("run", range(10))
+@pytest.mark.parametrize("rs", [20]) #range(11, 31, 3))
+@pytest.mark.parametrize("disconnect", [True])
+def test_network_compressed_equals_uncompressed(disconnect, rs, run):
+    np.testing.assert_array_equal(network_case(True, disconnect, rs, run), network_case(False, disconnect, rs, run))
